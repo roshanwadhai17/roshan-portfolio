@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
 import {
   FileCode2, FileText, GitBranch, Circle, Play, Pause, Volume2, VolumeX, ArrowUpRight,
   Trophy, Star, Zap, BookOpen, Download, Mail, Check,
@@ -23,6 +23,7 @@ const LinkedinIcon = ({ size = 14, style }) => (
    SHARED TOKENS
 ===================================================================== */
 const ACCENT = '#c5a88c';
+const TEAL = '#4ec9b0';
 
 const INK = {
   kw: '#c586c0',
@@ -74,54 +75,397 @@ function useInView(threshold = 0.2) {
 }
 
 /* =====================================================================
-   GLOBAL BACKGROUND TEXTURE
-   A single fixed layer behind everything: fine film-grain noise (SVG
-   turbulence, so no image request), a soft double vignette, and a very
-   faint drafting grid. Kept subtle on purpose — it should read as
-   "paper/desk under the UI," never as visible pattern.
-===================================================================== */
-function SiteTexture() {
-  return (
-    <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
-      {/* base */}
-      <div className="absolute inset-0" style={{ backgroundColor: '#0a0a0a' }} />
+   SCROLL JOURNEY TRACE — v2, "go beyond it" edition
+   -----------------------------------------------------------------
+   The whole page now reads as one continuous git history, the same
+   metaphor already running through TimelineRail and the editor's
+   status bar, just extended down the entire scroll:
 
-      {/* faint drafting grid */}
-      <div
-        className="absolute inset-0 opacity-[0.05]"
+   - TRUNK: one curved line, weaving "here and there" across the
+     page, that draws itself in as you scroll (not fade — the stroke
+     length itself grows), gradient-shifting teal -> accent.
+   - COMMIT DOTS: small ticks along the trunk, spaced like an actual
+     git log, that light up and briefly pulse the instant HEAD passes
+     them — scrolling literally "commits" your way down the page.
+   - HEAD: a glowing pointer riding the trunk at your exact scroll
+     position, trailing a short comet tail (same device as the
+     custom cursor's comet trail elsewhere on this site, so the page
+     itself now has the same "living cursor" feeling your mouse has).
+   - BRANCHES: each section peels off the trunk and tags itself
+     ("git:experience.log" etc.), with a soft pulse ring once it's
+     the active/checked-out section.
+   - STATUS BAR: a persistent VS Code-style pill, bottom-right, that
+     now also ticks up a live commit counter as you scroll — visual
+     proof the trunk and the page are the same object.
+
+   Fully respects prefers-reduced-motion (falls back to a static,
+   fully-drawn trunk with no animation).
+===================================================================== */
+const JOURNEY_SECTIONS = [
+  { id: 'home', label: 'main' },
+  { id: 'experience', label: 'experience.log' },
+  { id: 'work', label: 'projects.log' },
+  { id: 'achievements', label: 'achievements.log' },
+  { id: 'contact', label: 'contact.sh' },
+];
+
+const COMMIT_SPACING_PX = 130; // approx distance between commit dots along the trunk
+const TRAIL_LENGTH = 5;
+
+function wanderX(width, margin, tt) {
+  return width / 2 + Math.sin(tt * Math.PI * 3.1 + 0.4) * (width / 2 - margin) * 0.55;
+}
+
+function smoothPath(points) {
+  if (points.length < 2) return '';
+  let d = `M ${points[0].x} ${points[0].y}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i - 1] || points[i];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[i + 2] || p2;
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+  }
+  return d;
+}
+
+function BranchOffshoot({ y, side, label, accent, docHeight, width, margin }) {
+  const [gRef, inView] = useInView(0.01);
+  const anchorX = wanderX(width, margin, y / docHeight);
+  const reach = width < 768 ? 60 : 130;
+  const tipX = anchorX + side * reach;
+  const tipY = y - 46;
+  const midX = anchorX + side * reach * 0.42;
+  const d = `M ${anchorX} ${y} Q ${midX} ${y - 30}, ${tipX} ${tipY}`;
+
+  return (
+    <g ref={gRef} style={{ opacity: inView ? 1 : 0, transition: 'opacity 700ms ease' }}>
+      <path
+        d={d}
+        fill="none"
+        stroke={accent}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeDasharray={160}
+        strokeDashoffset={inView ? 0 : 160}
+        style={{ transition: 'stroke-dashoffset 900ms cubic-bezier(0.16,1,0.3,1)', opacity: 0.6 }}
+      />
+      <circle cx={anchorX} cy={y} r={3} fill={accent} opacity={0.85} />
+
+      {/* pulse ring, only while the tag is settling in */}
+      <circle
+        cx={tipX}
+        cy={tipY}
+        r={9}
+        fill="none"
+        stroke={accent}
+        strokeWidth={1}
+        opacity={inView ? 0 : 0}
         style={{
-          backgroundImage:
-            'linear-gradient(rgba(255,255,255,0.6) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.6) 1px, transparent 1px)',
-          backgroundSize: '64px 64px',
-          maskImage: 'radial-gradient(ellipse 70% 60% at 50% 20%, black, transparent)',
-          WebkitMaskImage: 'radial-gradient(ellipse 70% 60% at 50% 20%, black, transparent)',
+          opacity: inView ? [0.6] : 0,
+          animation: inView ? 'branchTagPulse 1.4s ease-out 1' : 'none',
         }}
       />
-
-      {/* two slow-drifting color washes, tied to the accent + editor teal */}
-      <div
-        className="absolute -top-1/4 left-1/3 w-[70vw] h-[70vw] rounded-full blur-[160px] opacity-[0.05]"
-        style={{ backgroundColor: ACCENT }}
+      <circle
+        cx={tipX}
+        cy={tipY}
+        r={3.5}
+        fill={accent}
+        opacity={inView ? 1 : 0}
+        style={{ transition: 'opacity 400ms ease 500ms' }}
       />
-      <div
-        className="absolute top-2/3 -left-1/4 w-[60vw] h-[60vw] rounded-full blur-[160px] opacity-[0.04]"
-        style={{ backgroundColor: INK.type }}
-      />
+      {width >= 640 && (
+        <text
+          x={tipX + side * 8}
+          y={tipY + 3}
+          fontSize={10}
+          fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+          fill={accent}
+          textAnchor={side > 0 ? 'start' : 'end'}
+          opacity={inView ? 0.85 : 0}
+          style={{ letterSpacing: '0.04em', transition: 'opacity 400ms ease 500ms' }}
+        >
+          {`git:${label}`}
+        </text>
+      )}
+    </g>
+  );
+}
 
-      {/* film grain via inline SVG turbulence — cheap, no network request */}
-      <svg className="absolute inset-0 w-full h-full opacity-[0.035]">
-        <filter id="siteGrain">
-          <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch" />
-          <feColorMatrix type="saturate" values="0" />
-        </filter>
-        <rect width="100%" height="100%" filter="url(#siteGrain)" />
+function ScrollJourneyTrace({ accent = ACCENT, teal = TEAL, sections = JOURNEY_SECTIONS }) {
+  const pathRef = useRef(null);
+  const headGroupRef = useRef(null);
+  const trailRefs = useRef([]);
+  const commitRefs = useRef([]);
+  const pathLenRef = useRef(0);
+  const passedRef = useRef(-1);
+  const trailPos = useRef(Array.from({ length: TRAIL_LENGTH }, () => ({ x: -100, y: -100 })));
+  const reducedMotion = useReducedMotion();
+
+  const [docHeight, setDocHeight] = useState(0);
+  const [width, setWidth] = useState(0);
+  const [pathData, setPathData] = useState('');
+  const [branches, setBranches] = useState([]);
+  const [commitPoints, setCommitPoints] = useState([]);
+
+  const recompute = useCallback(() => {
+    const height = document.documentElement.scrollHeight;
+    const w = window.innerWidth;
+    const margin = w < 768 ? w * 0.1 : w * 0.08;
+
+    setDocHeight(height);
+    setWidth(w);
+
+    const segments = Math.max(6, Math.round(height / 650));
+    const pts = [];
+    for (let i = 0; i <= segments; i++) {
+      const tt = i / segments;
+      pts.push({ x: wanderX(w, margin, tt), y: tt * height });
+    }
+    setPathData(smoothPath(pts));
+
+    const br = sections
+      .map((s, i) => {
+        const el = document.getElementById(s.id);
+        if (!el) return null;
+        const rect = el.getBoundingClientRect();
+        const y = rect.top + window.scrollY + Math.min(160, rect.height * 0.14);
+        return { id: s.id, label: s.label, y, side: i % 2 === 0 ? 1 : -1 };
+      })
+      .filter(Boolean);
+    setBranches(br);
+  }, [sections]);
+
+  useEffect(() => {
+    recompute();
+    const onResize = () => recompute();
+    window.addEventListener('resize', onResize);
+    const t1 = setTimeout(recompute, 900);
+    const t2 = setTimeout(recompute, 2200);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [recompute]);
+
+  // once the trunk path exists in the DOM, measure it, prime the draw-in
+  // stroke, and sample evenly spaced commit points along its real length.
+  useEffect(() => {
+    if (!pathRef.current) return;
+    const len = pathRef.current.getTotalLength();
+    pathLenRef.current = len;
+    pathRef.current.style.strokeDasharray = String(len);
+    pathRef.current.style.strokeDashoffset = String(reducedMotion ? 0 : len);
+
+    const count = Math.max(4, Math.floor(len / COMMIT_SPACING_PX));
+    const pts = [];
+    for (let i = 1; i < count; i++) {
+      pts.push(pathRef.current.getPointAtLength((i / count) * len));
+    }
+    setCommitPoints(pts);
+    passedRef.current = -1;
+  }, [pathData, reducedMotion]);
+
+  useEffect(() => {
+    if (!docHeight) return;
+
+    if (reducedMotion) {
+      // static fallback: fully drawn trunk, all commits lit, no motion
+      commitRefs.current.forEach((el) => {
+        if (el) {
+          el.style.opacity = '0.9';
+          el.style.transform = 'scale(1)';
+        }
+      });
+      return;
+    }
+
+    let raf;
+    const tick = () => {
+      const maxScroll = Math.max(1, docHeight - window.innerHeight);
+      const progress = Math.min(1, Math.max(0, window.scrollY / maxScroll));
+      const len = pathLenRef.current;
+
+      if (pathRef.current && len) {
+        pathRef.current.style.strokeDashoffset = String(len * (1 - progress));
+      }
+
+      let hx = -100;
+      let hy = -100;
+      if (pathRef.current && len) {
+        const pt = pathRef.current.getPointAtLength(len * progress);
+        hx = pt.x;
+        hy = pt.y;
+        if (headGroupRef.current) {
+          headGroupRef.current.setAttribute('transform', `translate(${hx}, ${hy})`);
+        }
+      }
+
+      // comet trail — same lag-chase technique as the custom cursor
+      let prev = { x: hx, y: hy };
+      trailPos.current.forEach((pos, i) => {
+        const factor = 0.4 - i * 0.06;
+        pos.x += (prev.x - pos.x) * factor;
+        pos.y += (prev.y - pos.y) * factor;
+        const el = trailRefs.current[i];
+        if (el) {
+          el.setAttribute('cx', pos.x);
+          el.setAttribute('cy', pos.y);
+          el.style.opacity = String(0.4 - i * 0.07);
+        }
+        prev = pos;
+      });
+
+      // light up + pulse commit dots as HEAD passes them
+      const passedIndex = Math.floor(progress * commitPoints.length);
+      if (passedIndex !== passedRef.current) {
+        const dir = passedIndex > passedRef.current ? 1 : -1;
+        const from = Math.min(passedRef.current, passedIndex);
+        const to = Math.max(passedRef.current, passedIndex);
+        for (let i = from; i <= to; i++) {
+          const el = commitRefs.current[i];
+          if (!el) continue;
+          const active = dir > 0 ? i < passedIndex : i < passedIndex;
+          el.style.opacity = i < passedIndex ? '0.95' : '0.18';
+          el.style.transform = i === passedIndex - 1 && dir > 0 ? 'scale(1.8)' : 'scale(1)';
+        }
+        passedRef.current = passedIndex;
+      }
+
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [docHeight, reducedMotion, commitPoints.length]);
+
+  if (!docHeight || !pathData) return null;
+
+  const margin = width < 768 ? width * 0.1 : width * 0.08;
+
+  return (
+    <div
+      className="absolute top-0 left-0 w-full pointer-events-none"
+      style={{ height: docHeight, zIndex: 0 }}
+      aria-hidden="true"
+    >
+      <svg width="100%" height={docHeight} style={{ position: 'absolute', top: 0, left: 0, overflow: 'visible' }}>
+        <defs>
+          <linearGradient id="sjt-trace-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={teal} stopOpacity="0.6" />
+            <stop offset="55%" stopColor={accent} stopOpacity="0.6" />
+            <stop offset="100%" stopColor={accent} stopOpacity="0.55" />
+          </linearGradient>
+          <filter id="sjt-glow" x="-100%" y="-100%" width="300%" height="300%">
+            <feGaussianBlur stdDeviation="4.5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        {/* faint dotted guide for the full length, always present */}
+        <path d={pathData} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth={2} strokeDasharray="1 9" strokeLinecap="round" />
+
+        {/* the trunk — drawn in as you scroll */}
+        <path ref={pathRef} d={pathData} fill="none" stroke="url(#sjt-trace-grad)" strokeWidth={2} strokeLinecap="round" filter="url(#sjt-glow)" />
+
+        {/* commit dots along the trunk, lighting up as HEAD passes */}
+        {commitPoints.map((p, i) => (
+          <circle
+            key={i}
+            ref={(el) => (commitRefs.current[i] = el)}
+            cx={p.x}
+            cy={p.y}
+            r={2.6}
+            fill={accent}
+            style={{ opacity: 0.18, transformOrigin: `${p.x}px ${p.y}px`, transition: 'transform 260ms cubic-bezier(0.34,1.56,0.64,1), opacity 260ms ease' }}
+          />
+        ))}
+
+        {/* HEAD comet trail */}
+        {trailPos.current.map((_, i) => (
+          <circle key={i} ref={(el) => (trailRefs.current[i] = el)} r={3.5 - i * 0.4} fill={accent} style={{ mixBlendMode: 'screen' }} />
+        ))}
+
+        {/* HEAD — a pulsing ring + glowing core, travels with scroll */}
+        <g ref={headGroupRef} filter="url(#sjt-glow)">
+          <circle r={10} fill="none" stroke={accent} strokeWidth={1.4} style={{ animation: 'headRingPulse 1.8s ease-in-out infinite', opacity: 0.55 }} />
+          <circle r={5} fill={accent} />
+        </g>
+
+        {branches.map((b) => (
+          <BranchOffshoot key={b.id} y={b.y} side={b.side} label={b.label} accent={accent} docHeight={docHeight} width={width} margin={margin} />
+        ))}
       </svg>
 
-      {/* vignette so edges stay darkest */}
-      <div
-        className="absolute inset-0"
-        style={{ background: 'radial-gradient(ellipse 80% 60% at 50% 0%, transparent 40%, rgba(0,0,0,0.55) 100%)' }}
-      />
+      <style>{`
+        @keyframes headRingPulse {
+          0%, 100% { transform: scale(1); opacity: 0.55; }
+          50% { transform: scale(1.35); opacity: 0.15; }
+        }
+        @keyframes branchTagPulse {
+          0% { opacity: 0.7; transform: scale(0.6); }
+          100% { opacity: 0; transform: scale(2.4); }
+        }
+      `}</style>
+    </div>
+  );
+}
+
+function ScrollStatusBar({ accent = ACCENT, sections = JOURNEY_SECTIONS }) {
+  const [progress, setProgress] = useState(0);
+  const [activeLabel, setActiveLabel] = useState(sections[0]?.label || '');
+  const [commitCount, setCommitCount] = useState(0);
+  const reducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    let raf;
+    const tick = () => {
+      const doc = document.documentElement;
+      const max = Math.max(1, doc.scrollHeight - window.innerHeight);
+      const p = Math.min(1, Math.max(0, window.scrollY / max));
+      setProgress(p);
+
+      const totalCommits = Math.max(8, Math.round(doc.scrollHeight / COMMIT_SPACING_PX));
+      setCommitCount(Math.round(p * totalCommits));
+
+      let current = sections[0];
+      for (const s of sections) {
+        const el = document.getElementById(s.id);
+        if (el && el.getBoundingClientRect().top <= window.innerHeight * 0.4) current = s;
+      }
+      if (current) setActiveLabel(current.label);
+
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [sections]);
+
+  return (
+    <div
+      className="hidden md:flex fixed bottom-5 right-5 z-[1000] items-center gap-3 rounded-full border backdrop-blur-md px-4 py-2 font-mono text-[11px]"
+      style={{ borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(17,17,17,0.72)', color: '#d4d4d4' }}
+    >
+      <span className="flex items-center gap-1.5" style={{ color: accent }}>
+        <GitBranch size={12} />
+        {activeLabel}
+      </span>
+      <span style={{ color: '#6e7681' }}>·</span>
+      <span style={{ color: '#8a8a8a' }}>{commitCount} commits</span>
+      <span className="w-16 h-[3px] rounded-full overflow-hidden" style={{ backgroundColor: 'rgba(255,255,255,0.12)' }}>
+        <span
+          className="block h-full"
+          style={{ width: `${progress * 100}%`, backgroundColor: accent, transition: reducedMotion ? 'none' : 'width 80ms linear' }}
+        />
+      </span>
+      <span style={{ color: '#8a8a8a' }}>{Math.round(progress * 100)}%</span>
     </div>
   );
 }
@@ -154,6 +498,46 @@ function useTypingSound(enabled) {
 }
 
 /* =====================================================================
+   GLOBAL BACKGROUND TEXTURE
+===================================================================== */
+function SiteTexture() {
+  return (
+    <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
+      <div className="absolute inset-0" style={{ backgroundColor: '#0a0a0a' }} />
+      <div
+        className="absolute inset-0 opacity-[0.05]"
+        style={{
+          backgroundImage:
+            'linear-gradient(rgba(255,255,255,0.6) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.6) 1px, transparent 1px)',
+          backgroundSize: '64px 64px',
+          maskImage: 'radial-gradient(ellipse 70% 60% at 50% 20%, black, transparent)',
+          WebkitMaskImage: 'radial-gradient(ellipse 70% 60% at 50% 20%, black, transparent)',
+        }}
+      />
+      <div
+        className="absolute -top-1/4 left-1/3 w-[70vw] h-[70vw] rounded-full blur-[160px] opacity-[0.05]"
+        style={{ backgroundColor: ACCENT }}
+      />
+      <div
+        className="absolute top-2/3 -left-1/4 w-[60vw] h-[60vw] rounded-full blur-[160px] opacity-[0.04]"
+        style={{ backgroundColor: INK.type }}
+      />
+      <svg className="absolute inset-0 w-full h-full opacity-[0.035]">
+        <filter id="siteGrain">
+          <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch" />
+          <feColorMatrix type="saturate" values="0" />
+        </filter>
+        <rect width="100%" height="100%" filter="url(#siteGrain)" />
+      </svg>
+      <div
+        className="absolute inset-0"
+        style={{ background: 'radial-gradient(ellipse 80% 60% at 50% 0%, transparent 40%, rgba(0,0,0,0.55) 100%)' }}
+      />
+    </div>
+  );
+}
+
+/* =====================================================================
    EXPERIENCE — VS Code-style editor with typed-in file contents, a
    left-hand commit rail (career history as a real git-log metaphor —
    the one place a numbered/ordered device actually carries meaning),
@@ -174,6 +558,13 @@ const FILES = [
     dateRange: 'Aug 2025 — Present',
     duration: '11 mos',
     icon: 'code',
+    description: [
+      'Developed and maintained Defi Solutions, a high-scale automotive loan and lease servicing platform built on .NET 8, React, and Microsoft Azure.',
+      'Engineered responsive, data-driven MVC interfaces using embedded React control libraries.',
+      'Integrated a decoupled, asynchronous messaging framework using MassTransit and Azure Service Bus for high-volume background tasks.',
+      'Implemented complex business logic including dynamic amortization schedules, multi-collateral asset mapping, and third-party tax engines like Vertex.',
+      'Adhered to strict multi-tenant database partitioning and financial auditing compliance within agile QA environments.',
+    ],
     lines: [
       [t('// Software Consultant · Aug 2025 — Present', INK.comment)],
       [t('// Project: Defi Solutions — auto loan & lease servicing', INK.comment)],
@@ -218,6 +609,11 @@ const FILES = [
     dateRange: 'Oct 2024 — Feb 2025',
     duration: '5 mos',
     icon: 'code',
+    description: [
+      'Built CollegeShodh, a comprehensive college listing website for India using Next.js, Tailwind CSS, MUI, React Hook Form, and MongoDB.',
+      'Focused on SEO optimization for improved visibility and performance.',
+      'Emphasized authentic information sourced from accredited agencies like NAAC, NIRF, and NBA.',
+    ],
     lines: [
       [t('// Development Intern · Oct 2024 — Feb 2025', INK.comment)],
       [],
@@ -254,6 +650,10 @@ const FILES = [
     dateRange: 'May 2024',
     duration: '1 mo',
     icon: 'code',
+    description: [
+      'Developed dashboard and website features using React JS with Spring Boot to improve user experience and operational efficiency.',
+      'Contributed to projects focused on stabilizing airfare pricing and delivering meaningful savings to customers.',
+    ],
     lines: [
       [t('// Intern · May 2024', INK.comment)],
       [],
@@ -284,6 +684,10 @@ const FILES = [
     dateRange: 'Mar 2024 — Present',
     duration: '16 mos',
     icon: 'doc',
+    description: [
+      'Published high-impact technical articles on the GeeksForGeeks platform.',
+      'Referenced by 300,000+ students and industry professionals for deep technical insights.',
+    ],
     lines: [
       [t('# Technical Content Writer', INK.accent, true)],
       [t('### GeeksForGeeks · March 2024 — Present', INK.comment)],
@@ -400,6 +804,34 @@ function CompanyPanel({ file }) {
         <div className="mt-3 w-10 h-[2px] rounded-full" style={{ backgroundColor: file.accent }} />
         <p className="mt-3 font-mono text-[11px] text-neutral-500">{file.duration}</p>
       </div>
+    </div>
+  );
+}
+
+/* Description panel: a bullet-point role summary that sits under the
+   animated code editor, styled to match the terminal / git-log motif
+   running through this section. Reads from FILES[i].description. */
+function DescriptionPanel({ file }) {
+  if (!file.description || !file.description.length) return null;
+  return (
+    <div
+      className="mt-4 rounded-xl border px-5 py-4 md:px-6 md:py-5"
+      style={{ borderColor: 'rgba(255,255,255,0.08)', backgroundColor: '#141414' }}
+    >
+      <p
+        className="font-mono text-[10px] uppercase tracking-[0.25em] mb-3"
+        style={{ color: file.accent }}
+      >
+        // {file.branch} — summary
+      </p>
+      <ul className="space-y-2.5">
+        {file.description.map((line, i) => (
+          <li key={i} className="flex gap-2.5 text-sm leading-relaxed text-neutral-300">
+            <span className="mt-[7px] w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: file.accent }} />
+            <span>{line}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -591,6 +1023,8 @@ function ExperienceEditor() {
             </div>
           </div>
 
+          <DescriptionPanel file={active} />
+
           {/* mobile fallback for the timeline rail, which is hidden below md */}
           <div className="flex md:hidden gap-2 mt-4 overflow-x-auto pb-1">
             {FILES.map((f) => (
@@ -644,8 +1078,9 @@ function ExperienceEditor() {
 }
 
 /* =====================================================================
-   THOR MUSIC PLAYER — a floating album-art toggle. Tries to start
-   playback the moment the app mounts (i.e. as soon as loading begins);
+   THOR MUSIC PLAYER — a floating album-art toggle. Starts trying to
+   play the moment the app starts loading (mounted immediately, before
+   the loading screen even finishes), at a low, unobtrusive volume;
    browsers that block unmuted autoplay will simply leave it paused
    until the first click, which is also how you pause/resume it.
    Lightning bolts flicker around the art while the track is playing.
@@ -657,7 +1092,10 @@ function ThorMusicPlayer() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    audio.volume = 0.5;
+    // Low, low-key volume so the track sits in the background instead
+    // of announcing itself. Normal speed/pitch — no slowdown.
+    audio.volume = 0.18;
+    audio.playbackRate = 1;
     audio
       .play()
       .then(() => setPlaying(true))
@@ -687,14 +1125,14 @@ function ThorMusicPlayer() {
         data-cursor-hover
         data-cursor-label={playing ? 'Pause' : 'Play'}
         aria-label={playing ? 'Pause soundtrack' : 'Play soundtrack'}
-        className="group relative w-16 h-16 md:w-[70px] md:h-[70px] rounded-full"
+        className="group relative w-11 h-11 md:w-12 md:h-12 rounded-full"
         style={{
-          filter: playing ? 'drop-shadow(0 0 14px rgba(140,180,255,0.55))' : 'none',
+          filter: playing ? 'drop-shadow(0 0 10px rgba(140,180,255,0.5))' : 'none',
         }}
       >
         {/* electric ring, pulses only while playing */}
         <span
-          className="absolute -inset-1.5 rounded-full pointer-events-none"
+          className="absolute -inset-1 rounded-full pointer-events-none"
           style={{
             border: `2px solid ${ACCENT}`,
             opacity: playing ? 0.9 : 0.35,
@@ -702,7 +1140,7 @@ function ThorMusicPlayer() {
           }}
         />
         <span
-          className="absolute -inset-3 rounded-full pointer-events-none"
+          className="absolute -inset-2 rounded-full pointer-events-none"
           style={{
             border: '1px solid #8ab4ff',
             opacity: playing ? 0.5 : 0,
@@ -716,7 +1154,7 @@ function ThorMusicPlayer() {
           style={{ borderColor: ACCENT, boxShadow: `0 4px 20px rgba(0,0,0,0.5)` }}
         >
           <img
-            src="/thor.jpeg"
+            src="/thor.jpg"
             alt="Now playing"
             className="absolute inset-0 w-full h-full object-cover"
             style={{ animation: playing ? 'albumSpin 7s linear infinite' : 'none' }}
@@ -724,7 +1162,7 @@ function ThorMusicPlayer() {
           <span
             className="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity duration-200"
           >
-            {playing ? <Pause size={20} color="#fff" fill="#fff" /> : <Play size={20} color="#fff" fill="#fff" style={{ marginLeft: 2 }} />}
+            {playing ? <Pause size={14} color="#fff" fill="#fff" /> : <Play size={14} color="#fff" fill="#fff" style={{ marginLeft: 2 }} />}
           </span>
         </span>
 
@@ -732,14 +1170,14 @@ function ThorMusicPlayer() {
         {playing && (
           <>
             <Zap
-              size={18}
-              className="absolute -top-2 -right-2 pointer-events-none"
+              size={13}
+              className="absolute -top-1.5 -right-1.5 pointer-events-none"
               style={{ color: '#cfe0ff', filter: 'drop-shadow(0 0 6px #8ab4ff)', animation: 'boltFlicker 1.5s ease-in-out infinite' }}
               fill="#cfe0ff"
             />
             <Zap
-              size={14}
-              className="absolute -bottom-1 -left-2 pointer-events-none"
+              size={10}
+              className="absolute -bottom-0.5 -left-1.5 pointer-events-none"
               style={{ color: '#8ab4ff', filter: 'drop-shadow(0 0 5px #8ab4ff)', animation: 'boltFlicker 1.7s ease-in-out infinite 0.35s' }}
               fill="#8ab4ff"
             />
@@ -920,12 +1358,17 @@ const PROJECTS = [
   },
 ];
 
+// Videos in the project gallery play at 70% speed so hover/tap previews
+// read clearly instead of blurring past at native speed.
+const GALLERY_PLAYBACK_RATE = 0.7;
+
 function GalleryMedia({ project, isExpanded }) {
   const videoRef = useRef(null);
 
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
+    v.playbackRate = GALLERY_PLAYBACK_RATE;
     if (isExpanded) {
       v.currentTime = 0;
       v.play().catch(() => {});
@@ -1802,6 +2245,8 @@ export default function App() {
   const [splineReady, setSplineReady] = useState(false);
   const [minTimeElapsed, setMinTimeElapsed] = useState(false);
 
+  // Banner sequence: 250 frames, now shipped as WebP instead of PNG
+  // (same naming pattern, e.g. 001.webp … 250.webp).
   const totalFrames = 250;
   const imagesRef = useRef([]);
 
@@ -1819,7 +2264,8 @@ export default function App() {
         img.onload = markLoaded;
         img.onerror = markLoaded;
 
-        img.src = '/portfolio-bg/' + numStr + '.png';
+        img.src = '/portfolio-bg/' + numStr + '.webp';
+        // e.g. /portfolio-bg/001.webp ... /portfolio-bg/250.webp
         imagesRef.current.push(img);
       }
     };
@@ -1974,11 +2420,16 @@ export default function App() {
       <SiteTexture />
 
       <div className="relative z-[1] font-sans antialiased text-gray-100">
+        <ScrollJourneyTrace />
+        <ScrollStatusBar />
 
+        {/* h-[420vh] instead of h-[300vh]: same 6-frame banner sequence,
+            spread over more scroll distance, so it advances more slowly
+            and doesn't feel like it's racing past. */}
         <div
           ref={containerRef}
           id="home"
-          className="relative h-[300vh]"
+          className="relative h-[420vh]"
         >
           <div className="sticky top-0 h-screen w-full overflow-hidden flex items-center justify-center">
 
